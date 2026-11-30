@@ -13,9 +13,10 @@ the seedless image mean matches the nominal one.
 Sequence (:class:`SeedlessCminProcedure`):
 
 1. **Nominal** - a normal laser scan (seed on, standard pulse and exposure).
-   The per-camera dark-corrected image mean is the target. The readout must
-   look like a phantom (the factory mean and contrast floors) or the run
-   stops before the seed is touched.
+   The per-camera dark-corrected image mean is the target. A readout below
+   the factory mean and contrast floors is reported as a note, not a stop
+   (a diagnostic for any machine); only a camera with no light stops the
+   run before the seed is touched.
 2. **Seedless search** - seed off, exposure 2295 us, then short bursts of
    ``burst_light_frames`` light frames. The first burst runs at the normal
    500 us pulse: it must come out clearly dimmer than nominal and with lower
@@ -480,20 +481,39 @@ def compare_to_nominal(burst: int, ta_us: float,
                        sum(contrasts) / len(contrasts), tuple(cams))
 
 
-def check_nominal(cams: Sequence[CameraStats], settings: CminSettings) -> None:
-    """Phantom check on the nominal (seeded) readout."""
-    problems = []
-    for c in cams:
-        floor = settings.nominal_min_mean[c.cam_id]
-        if not (c.mean >= floor):
-            problems.append(f"{c.label} mean {c.mean:.1f} < {floor:g}")
-        if not (c.contrast >= settings.nominal_min_contrast):
-            problems.append(f"{c.label} contrast {c.contrast:.3f} < "
-                            f"{settings.nominal_min_contrast:g}")
-    if problems:
+def check_nominal(cams: Sequence[CameraStats],
+                  settings: CminSettings) -> list[str]:
+    """Look at the nominal (seeded) readout.
+
+    Seedless C_min is a diagnostic that runs on any machine (laser engineer
+    via Ethan, 2026-11-30): the factory measurement-calibration floors
+    (``nominal_min_mean``, ``nominal_min_contrast``) are compared and a miss
+    is returned as a warning for the report, never a stop. A unit that sits
+    below them (bench 2026-11-25: seeded contrast 0.21 on every camera) is
+    exactly what the diagnostic is for. The run stops only when a camera
+    gives no usable brightness at all, since every later ratio divides by it.
+    The seed-off check on the first seedless burst still guards that the
+    phantom is in place, relative to this readout.
+    """
+    dead = [f"{c.label} mean {c.mean:.1f}" for c in cams
+            if not (math.isfinite(c.mean) and c.mean > 0)]
+    if dead:
         raise ProcedureStop(
-            "the normal (seeded) readout does not look like the phantom: "
-            + "; ".join(problems))
+            "the normal (seeded) readout has no usable brightness: "
+            + "; ".join(dead))
+    warnings = []
+    low_mean = [f"{c.label} {c.mean:.1f} < {settings.nominal_min_mean[c.cam_id]:g}"
+                for c in cams if c.mean < settings.nominal_min_mean[c.cam_id]]
+    if low_mean:
+        warnings.append("normal (seeded) image mean below the factory "
+                        "floor: " + ", ".join(low_mean))
+    low_k = [f"{c.label} {c.contrast:.3f}" for c in cams
+             if not (c.contrast >= settings.nominal_min_contrast)]
+    if low_k:
+        warnings.append("normal (seeded) contrast below the factory floor "
+                        f"{settings.nominal_min_contrast:g}: "
+                        + ", ".join(low_k))
+    return warnings
 
 
 def check_first_burst(first: BurstResult, nominal: Sequence[CameraStats],
@@ -662,7 +682,9 @@ class SeedlessCminProcedure:
                 self._detail(f"nominal {c.label}: mean {c.mean:.2f} "
                              f"(sd {c.mean_sd:.2f}), contrast {c.contrast:.4f}, "
                              f"n={c.n}")
-            check_nominal(result.nominal, s)
+            for warning in check_nominal(result.nominal, s):
+                result.notes.append(warning)
+                self._out(f"Note: {warning} (reported, not a failure)")
             nominal_mean = sum(c.mean for c in result.nominal) / len(result.nominal)
             self._out(f"Normal image mean {nominal_mean:.1f}: target for the "
                       "seedless frames.")

@@ -106,10 +106,14 @@ option (`--current-stepping`), off by default.
   The overall C_min is the average of the per-camera values. A run that
   fails any of these still reports the numbers, marked not confirmed, and
   still re-measures the seeded image after the restore.
-* The nominal is checked against the unit's calibrated drive current
-  before the laser starts: the TA_CURRENT_DRV the TA FPGA holds after the
-  bring-up must match the console config's. A console with no
-  TA_CURRENT_DRV in its config (1.8.1 straight after a flash) refuses.
+* Nothing about the unit's WI-00015 setup is required (laser engineer,
+  2026-11-30): the run is a diagnostic for any machine. The TA drive
+  current is whatever the bring-up applies (the console config's
+  TA_CURRENT_DRV, else the bundled baseline); it is printed and saved in
+  the report's run info (`ta_current`), never checked. The seeded image is
+  compared with the factory floors (mean >= 40 for cams 1 and 8, 80 for the
+  rest; contrast >= 0.25) and a miss is a `Note:` in the output and the
+  report, not a stop.
 
 ### Plateau check (opt-in, `--plateau-check`)
 
@@ -144,7 +148,7 @@ R3 to R6 rise 6 to 9 %.
 | Check | Where | Limit |
 |---|---|---|
 | Console accepts widened safety limits | before the laser | firmware that owns the safety state refuses them on **every** image (see below) |
-| Nominal looks like the phantom | after the nominal scan, before the seed is touched | factory floors: mean >= 40 (cams 1, 8) / 80, contrast >= 0.25 |
+| Nominal has light | after the nominal scan, before the seed is touched | every camera's mean > 0 (below the factory floors is only a note) |
 | Seed really off | first burst (normal 500 us pulse) | brightness <= 0.75x nominal (expected ~0.26x) |
 | TA not shut down / phantom in place | first burst | brightness >= 0.05x nominal |
 | Unseeded light | first burst | contrast <= 0.75x nominal contrast (bench: 0.09 vs 0.40) |
@@ -154,7 +158,6 @@ R3 to R6 rise 6 to 9 %.
 | Target reachable | search | at 5 A and 2150 us the mean is still short: FAIL (or the plateau check, if asked for) |
 | Contrast flat per camera | plateau check (opt-in) | spread <= 5 % per camera from the 0.5x width up |
 | Every camera delivers | every capture | >= 80 % of the requested frames |
-| Calibrated drive current | after the laser bring-up, before any light | live TA_CURRENT_DRV = the console config's (config must have it) |
 | Each camera matched | C_min captures | every camera within 5 % of its own nominal |
 | C_min repeats | C_min captures | per camera, 3 captures within 2 % |
 | Nominal unchanged | seeded re-check after the restore | per camera within 2 % of the start |
