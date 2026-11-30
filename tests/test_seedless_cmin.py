@@ -188,11 +188,20 @@ def test_seed_still_on_stops_after_first_burst():
     assert restored(bench)
 
 
-def test_bad_nominal_readout_stops_before_seed_is_touched():
+def test_dim_nominal_readout_is_reported_not_a_stop():
+    """Diagnostic on any machine: below the factory floors is a note."""
     bench = FakeBench(nominal_mean=10.0)
     result, _ = run(bench)
+    assert any("image mean below the factory floor" in n for n in result.notes)
+    assert "does not look like the phantom" not in (result.problem or "")
+    assert any(c[0] == "enter" for c in bench.log)
+
+
+def test_dark_nominal_readout_stops_before_seed_is_touched():
+    bench = FakeBench(nominal_mean=0.0)
+    result, _ = run(bench)
     assert result.verdict == VERDICT_FAIL
-    assert "does not look like the phantom" in result.problem
+    assert "no usable brightness" in result.problem
     assert not any(c[0] == "enter" for c in bench.log)
     assert ("exit",) not in bench.log
 

@@ -30,8 +30,8 @@ EE/OPT pulse-width upper limits
 are widened (2.5 ms) and the rate lower limits lowered to 19 ms. Those
 changes, and the standard trigger config, are restored and read back at the
 end of every run, pass or fail. The module
-must be on the static phantom with the weight; if the first readouts do not
-look like the phantom, the run stops by itself. Console firmware 1.8.2
+must be on the static phantom with the weight; if the first seedless burst
+does not look like unseeded light on the phantom, the run stops by itself. Console firmware 1.8.2
 range-checks pass-through laser writes and refuses the widened limits, so
 the run refuses 1.8.2 before the laser fires. Any other version runs: 1.8.1
 works, a later release is expected to, and so does the patched 1.8.2 Factory
