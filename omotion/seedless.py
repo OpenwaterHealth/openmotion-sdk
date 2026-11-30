@@ -33,14 +33,17 @@ frames and the run stops and restores. Both relaxations are
 Ethan-authorized for this engineering test and restored on every exit
 path.
 
-**Console firmware that owns the safety state** (boot-info v2, PTR-2026-1-5)
-refuses the widened limits on its Release/Debug images (WI-00015 envelope:
-pulse-width upper limit at most 660 us); :func:`seedless_unsupported_reason`
-says so before anything is written. 1.8.2-factory refused them too (bench
-2026-11-24); a Factory build whose pass-through skips the envelope
-(console-fw feature/factory-passthrough-unbounded) accepts them. On a
-Factory image that still refuses, :meth:`SeedlessController.apply` fails on
-the read-back and rolls back before the seed is touched.
+**Console firmware 1.8.2** range-checks every I2C pass-through write to the
+laser registers against its WI-00015 safety envelope (pulse-width upper limit
+at most 660 us), on every image, so it refuses the widened limits and the
+2150 us TA pulse part-way through a run (bench 2026-11-24, 1.8.2 and
+1.8.2-factory). :func:`seedless_unsupported_reason` refuses 1.8.2 by its
+version string before anything is written. Every other version is let
+through: 1.8.1 works, and a later release (1.8.3) is expected to allow it
+again. A 1.8.2 Factory build past the tag (console-fw PR #107,
+``1.8.2-1-g01cca7e-factory``) skips the check and is let through too. On a
+console that still refuses, :meth:`SeedlessController.apply` fails on the
+read-back and rolls back before the seed is touched.
 
 SAFETY PROPERTIES this module must preserve:
 1. The widened pulse-width upper limits AND relaxed rate lower limits exist
@@ -70,6 +73,7 @@ SAFETY PROPERTIES this module must preserve:
 from __future__ import annotations
 
 import logging
+import re
 import threading
 import time
 from typing import Any, Optional
@@ -210,39 +214,61 @@ def _ta_payload(us: float) -> bytes:
     return ta_ticks_from_us(us).to_bytes(_TA_PW_LEN, "little")
 
 
+# Console firmware that refuses seedless mode. Only the 1.8.2 release: Ethan
+# (2026-11-30) wants it blocked by name, not seedless pinned to 1.8.1, so that
+# 1.8.3, which is expected to re-allow it, needs no SDK change.
+SEEDLESS_BLOCKED_CONSOLE_VERSION = (1, 8, 2)
+
+_CONSOLE_VERSION_RE = re.compile(r"^v?(\d+)\.(\d+)\.(\d+)(.*)$")
+# ``git describe`` suffix of a build with commits past the tag: -<n>-g<sha>.
+_PAST_TAG_RE = re.compile(r"^-\d+-g[0-9a-f]+(?![0-9a-z])", re.IGNORECASE)
+
+
+def seedless_blocked_console_version(version: Optional[str]) -> bool:
+    """True when ``version`` (``MotionConsole.get_version()``) is console
+    firmware 1.8.2, which refuses the limits seedless mode needs.
+
+    Blocked: ``1.8.2`` / ``v1.8.2`` with any suffix, including the tagged
+    ``1.8.2-factory`` build (refused the first seedless write on the bench,
+    2026-11-24). Let through: every other version, and a 1.8.2 *Factory*
+    build with commits past the tag (``1.8.2-1-g01cca7e-factory``, console-fw
+    PR #107), whose pass-through skips the envelope check (bench PASS,
+    2026-11-24). An unreadable version is let through; the controller's
+    read-back and rollback are the backstop.
+    """
+    m = _CONSOLE_VERSION_RE.match((version or "").strip())
+    if not m:
+        return False
+    if tuple(int(g) for g in m.group(1, 2, 3)) != SEEDLESS_BLOCKED_CONSOLE_VERSION:
+        return False
+    suffix = m.group(4)
+    if _PAST_TAG_RE.match(suffix) and "factory" in suffix.lower():
+        return False
+    return True
+
+
 def seedless_unsupported_reason(console: Any) -> Optional[str]:
     """Why this console cannot run seedless mode, or ``None`` if it can.
 
-    Console firmware that owns the laser-safety state (boot-info v2,
-    PTR-2026-1-5) range-checks every host write to the EE/OPT limits against
-    its WI-00015 safety envelope, on EVERY image: a Factory image lifts the
-    firmware's ownership of the registers but not the envelope
-    (console-fw ``fpga_register_map.c`` ``passthrough_ownership_problem``
-    against ``motion_cfg_effective_max``). On 1.8.2 the envelope caps the
-    pulse-width upper limit at 660 us and holds the rate lower limit at
-    >= 23125 us (``safety_envelope.h``), so the 2.5 ms limit and the disabled
-    rate check seedless mode needs are refused (bench 2026-11-24, 1.8.2 and
-    1.8.2-factory). A Factory build whose pass-through skips the envelope
-    (console-fw feature/factory-passthrough-unbounded) can run it, so a
-    Factory image is let through; an old Factory build refuses the first
-    write and the controller rolls back. Release/Debug images are refused
-    here. Never writes anything.
+    Refuses console firmware 1.8.2 by version (see
+    :func:`seedless_blocked_console_version`); allows everything else.
+    Never writes anything.
     """
-    get_boot_info = getattr(console, "get_boot_info", None)
-    info = get_boot_info() if callable(get_boot_info) else None
-    if info is None or not getattr(info, "firmware_owns_safety_state", False):
+    get_version = getattr(console, "get_version", None)
+    try:
+        version = get_version() if callable(get_version) else None
+    except Exception:
+        logger.exception("seedless: console version read raised")
+        version = None
+    if not seedless_blocked_console_version(version):
         return None
-    if getattr(info, "factory_image", None):
-        # A Factory build with unbounded pass-through (console-fw
-        # feature/factory-passthrough-unbounded) accepts the seedless
-        # limits; 1.8.2-factory still refuses the first write, which the
-        # controller reads back and rolls back before the seed is touched.
-        return None
-    return ("this console firmware enforces the WI-00015 laser-safety "
-            "envelope on its Release/Debug image: it refuses the 2.5 ms "
-            "pulse-width limit seedless mode needs (it caps the pulse-width "
-            "limit at 660 us), so the unseeded TA cannot be pulsed long "
-            "enough. Run it on the console's Factory image")
+    return (f"console firmware {version} cannot run seedless C_min: it "
+            "range-checks the laser-safety limits on every pass-through "
+            "write and refuses the 2.15 ms TA pulse and 2.5 ms pulse-width "
+            "limit seedless mode needs, so the run would fail part-way. "
+            "Flash any other console version (1.8.1 works) or the patched "
+            "1.8.2 Factory build (1.8.2-1-g01cca7e-factory, console-fw "
+            "PR #107)")
 
 
 class SeedlessController:

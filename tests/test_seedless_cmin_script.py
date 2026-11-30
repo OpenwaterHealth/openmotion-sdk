@@ -31,8 +31,8 @@ def load_script():
 
 
 class ScriptConsole:
-    def __init__(self, boot_info=None, config_ma=3900.0, live_ma=3900.0):
-        self.boot_info = boot_info
+    def __init__(self, version="1.8.1", config_ma=3900.0, live_ma=3900.0):
+        self.version = version
         self.device_writes = []
         self.config_ma = config_ma      # TA_CURRENT_DRV in the user config
         self.live_ma = live_ma          # what the TA FPGA holds
@@ -46,8 +46,8 @@ class ScriptConsole:
         assert (channel, reg_addr, read_len) == (4, 0x06, 2)
         return round(self.live_ma / 0.16).to_bytes(2, "little"), 2
 
-    def get_boot_info(self):
-        return self.boot_info
+    def get_version(self):
+        return self.version
 
     def read_serial_number(self):
         return "CONSN01"
@@ -74,8 +74,8 @@ class ScriptSensor:
 
 
 class ScriptInterface:
-    def __init__(self, boot_info=None):
-        self.console = ScriptConsole(boot_info)
+    def __init__(self, version="1.8.1"):
+        self.console = ScriptConsole(version)
         self.left = ScriptSensor()
         self.right = ScriptSensor()
         self.configure = []
@@ -104,10 +104,10 @@ class ScriptInterface:
         return True
 
 
-def run_main(tmp_path, monkeypatch, *, boot_info=None, answers=("yes",),
+def run_main(tmp_path, monkeypatch, *, version="1.8.1", answers=("yes",),
              bench=None, argv_extra=("--side", "right"), console_kw=None):
     script = load_script()
-    iface = ScriptInterface(boot_info)
+    iface = ScriptInterface(version)
     for k, v in (console_kw or {}).items():
         setattr(iface.console, k, v)
     bench = bench or FakeBench()
@@ -148,12 +148,12 @@ def test_script_pass_prints_cmin_and_writes_report_only(tmp_path, monkeypatch):
     assert list(run_dir.glob("*-frames.csv"))
 
 
-def test_script_refuses_envelope_firmware_before_the_laser(tmp_path, monkeypatch):
-    info = SimpleNamespace(firmware_owns_safety_state=True, factory_image=False)
-    code, lines, iface, created = run_main(tmp_path, monkeypatch, boot_info=info)
+def test_script_refuses_console_1_8_2_before_the_laser(tmp_path, monkeypatch):
+    code, lines, iface, created = run_main(tmp_path, monkeypatch, version="1.8.2")
     assert code == 1
     assert lines[-1] == "Final result: FAIL"
-    assert any("660 us" in line and "Factory image" in line for line in lines)
+    assert any(line.startswith("Problem: console firmware 1.8.2 cannot run "
+                               "seedless C_min") for line in lines), lines
     assert iface.laser_applied == 0 and created == []
     assert iface.right.powered == []
 
@@ -172,11 +172,11 @@ def test_script_refuses_a_nominal_not_at_the_calibrated_current(
     assert created == [] and bench.log == []
 
 
-def test_script_runs_on_firmware_that_leaves_limits_to_the_host(tmp_path,
-                                                                monkeypatch):
-    info = SimpleNamespace(firmware_owns_safety_state=False, factory_image=None)
-    code, _, _, _ = run_main(tmp_path, monkeypatch, boot_info=info)
-    assert code == 0
+@pytest.mark.parametrize("version", ["1.8.1", "1.8.3",
+                                     "1.8.2-1-g01cca7e-factory"])
+def test_script_runs_on_any_console_but_1_8_2(tmp_path, monkeypatch, version):
+    code, lines, _, _ = run_main(tmp_path, monkeypatch, version=version)
+    assert code == 0, lines
 
 
 def test_script_steps_current_and_prints_it(tmp_path, monkeypatch):
@@ -339,12 +339,11 @@ def test_capture_raises_on_scan_error():
         bench.capture(10, seedless=False)
 
 
-def test_enter_seedless_refused_on_envelope_firmware_writes_nothing():
-    console = RegisterConsole(boot_info=SimpleNamespace(
-        firmware_owns_safety_state=True, factory_image=False))
+def test_enter_seedless_refused_on_console_1_8_2_writes_nothing():
+    console = RegisterConsole(version="1.8.2")
     bench = MotionCminBench(AdapterInterface(FakeWorkflow([]), console),
                             {"right": 0xFF}, TRIGGER, settle_s=0.0)
-    with pytest.raises(RuntimeError, match="660 us"):
+    with pytest.raises(RuntimeError, match="console firmware 1.8.2"):
         bench.enter_seedless(500.0)
     assert console.writes == []
     assert bench.exit_seedless() is None
@@ -403,9 +402,3 @@ def test_exit_seedless_reports_refused_write():
     console.refuse = {(7, 0x08)}       # OPT_RATE_LL cannot be re-armed
     problem = bench.exit_seedless()
     assert problem and "power-cycle" in problem
-
-
-def test_script_runs_on_a_factory_image(tmp_path, monkeypatch):
-    info = SimpleNamespace(firmware_owns_safety_state=True, factory_image=True)
-    code, lines, _, _ = run_main(tmp_path, monkeypatch, boot_info=info)
-    assert code == 0, lines
