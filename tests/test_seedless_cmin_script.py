@@ -159,17 +159,24 @@ def test_script_refuses_console_1_8_2_before_the_laser(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize("console_kw, words", [
-    ({"config_ma": None}, "has no TA_CURRENT_DRV"),
-    ({"live_ma": 4999.68}, "is 5000 mA but the console config says 3900 mA"),
+    ({}, "TA drive current 3900 mA (from the console config)"),
+    ({"config_ma": None}, "TA drive current 3900 mA (bundled baseline; the "
+                          "console config has no TA_CURRENT_DRV)"),
+    ({"live_ma": 4999.68}, "TA drive current 5000 mA (the console config "
+                           "says 3900 mA)"),
 ])
-def test_script_refuses_a_nominal_not_at_the_calibrated_current(
-        tmp_path, monkeypatch, console_kw, words):
-    bench = FakeBench()
-    code, lines, _, created = run_main(tmp_path, monkeypatch, bench=bench,
+def test_script_runs_whatever_the_wi15_config(tmp_path, monkeypatch,
+                                              console_kw, words):
+    """A diagnostic: no TA_CURRENT_DRV in the config, or a live current that
+    differs from it, is reported, never refused (laser engineer, 2026-11-30)."""
+    code, lines, _, created = run_main(tmp_path, monkeypatch,
                                        console_kw=console_kw)
-    assert code == 1 and lines[-1] == "Final result: FAIL"
-    assert any(words in line for line in lines), lines
-    assert created == [] and bench.log == []
+    assert code == 0 and lines[-1] == "Final result: PASS", lines
+    assert words in lines, lines
+    assert created
+    (run_dir,) = tmp_path.iterdir()
+    doc = json.loads(next(run_dir.glob("*-seedless-cmin-*.json")).read_text())
+    assert doc["run"]["ta_current"] == words
 
 
 @pytest.mark.parametrize("version", ["1.8.1", "1.8.3",

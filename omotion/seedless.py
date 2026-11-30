@@ -183,31 +183,35 @@ def read_ta_current_ma(console: Any) -> Optional[float]:
     return ta_current_ma_from_ticks(int.from_bytes(bytes(data[:2]), "little"))
 
 
-def ta_current_problem(console: Any) -> Optional[str]:
-    """Why the nominal (seeded) target would not be at the unit's calibrated
-    drive current, or None when it will be. Call after the laser bring-up.
+def describe_ta_current(console: Any) -> tuple[Optional[float], str]:
+    """The TA drive current the laser runs at now (mA, or None if unreadable)
+    and a one-line description of where it came from. Informational only:
+    seedless C_min is a diagnostic that runs on any console, whatever its
+    WI-00015 configuration (laser engineer via Ethan, 2026-11-30), so nothing
+    here refuses a run. Call after the laser bring-up.
 
-    Bench 2026-11-24: flashing console 1.8.1 empties the user config, and
-    the bring-up then left TA_CURRENT_DRV at the 4999.68 mA baseline instead
-    of the unit's 3900 mA, so three runs measured a 5 A target with no room
-    to step the current."""
+    The bring-up applies the console config's TA_CURRENT_DRV when there is
+    one, else the bundled baseline (about 5000 mA). Never writes anything."""
+    have = read_ta_current_ma(console)
     try:
         cfg = console.read_config()
-        data = dict(getattr(cfg, "json_data", None) or {})
-    except Exception as exc:
-        return f"the console config could not be read ({exc})"
-    want = data.get("TA_CURRENT_DRV")
-    if want is None:
-        return ("the console config has no TA_CURRENT_DRV, so the laser runs "
-                "at the bundled baseline instead of this unit's calibrated "
-                "current; write the unit's config first")
-    have = read_ta_current_ma(console)
+        want = dict(getattr(cfg, "json_data", None) or {}).get("TA_CURRENT_DRV")
+    except Exception:
+        logger.exception("seedless: console config read raised")
+        want, source = None, "the console config could not be read"
+    else:
+        source = None
     if have is None:
-        return "the TA drive current could not be read back"
-    if abs(have - float(want)) > TA_CURRENT_TICK_MA * 1.5:
-        return (f"the TA drive current is {have:.0f} mA but the console config "
-                f"says {float(want):.0f} mA")
-    return None
+        return None, "TA drive current could not be read back"
+    if source is None:
+        if want is None:
+            source = ("bundled baseline; the console config has no "
+                      "TA_CURRENT_DRV")
+        elif abs(have - float(want)) <= TA_CURRENT_TICK_MA * 1.5:
+            source = "from the console config"
+        else:
+            source = f"the console config says {float(want):.0f} mA"
+    return have, f"TA drive current {have:.0f} mA ({source})"
 
 
 def _ta_payload(us: float) -> bytes:

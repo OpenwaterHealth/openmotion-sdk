@@ -14,6 +14,11 @@ reach at the longest pulse (2150 us), C_min is taken there as it is, and the
 brightness it reached is reported. --current-stepping (engineering) instead
 raises the current in 100 mA steps up to 5 A.
 
+A diagnostic for any console: it needs nothing from the unit's WI-00015
+setup. The TA drive current is whatever the laser bring-up applies (the
+console config's TA_CURRENT_DRV when there is one, else the bundled
+baseline); it is printed and saved in the report, never checked.
+
 C_min is NEVER written to the device. The report (frames CSV, JSON, text
 summary) records every frame of every phase and the matched TA pulse width.
 See omotion.calibration.seedless_cmin for the logic and its limits.
@@ -68,9 +73,8 @@ from omotion.calibration.seedless_cmin_report import write_cmin_report
 from omotion.seedless import (
     MAX_TA_CURRENT_MA,
     MAX_TA_PULSE_WIDTH_US,
-    read_ta_current_ma,
+    describe_ta_current,
     seedless_unsupported_reason,
-    ta_current_problem,
 )
 
 interface_factory = MotionInterface
@@ -277,13 +281,11 @@ def main(
                         f"{getattr(holder['result'], 'error', '')}")
         if not iface.apply_laser_power():
             return fail("could not set the laser power.")
-        # The nominal target must be at the unit's calibrated drive current.
-        problem = ta_current_problem(iface.console)
-        if problem:
-            return fail(problem + ".")
-        _emit_detail(output_func, "TA drive current "
-                     f"{read_ta_current_ma(iface.console):.0f} mA matches the "
-                     "console config")
+        # Diagnostic: runs at whatever drive current the bring-up left (the
+        # console config's, else the bundled baseline). Reported, not checked.
+        _, current_line = describe_ta_current(iface.console)
+        info["ta_current"] = current_line
+        output_func(current_line)
 
         output_func("Step 3 of 4: Measuring. The laser will turn ON; part of "
                     "the run is with the seed OFF.")
@@ -324,6 +326,7 @@ def main(
         "operator": operator,
         "fixture_id": fixture_id,
         "sides": ", ".join(sides),
+        "ta_current": info.get("ta_current", "not read"),
         **{f"{k} serial": v or "unprogrammed"
            for k, v in info["serials"].items()},
         "sdk_version": getattr(omotion, "__version__", "unavailable"),
