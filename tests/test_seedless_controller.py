@@ -56,18 +56,20 @@ def ta(us):
 
 class FakeConsole:
     def __init__(self, *, refuse=(), clamp=None, fail_reads=False,
-                 latched=False, boot_info=None):
+                 latched=False, version="1.8.1"):
         self.regs = dict(LIVE)
         self.writes = []
         self.refuse = set(refuse)
         self.clamp = clamp or {}
         self.fail_reads = fail_reads
-        self.boot_info = boot_info
+        self.version = version
         if latched:
             self.regs[EE_ST] = bytes([0x04])
 
-    def get_boot_info(self):
-        return self.boot_info
+    def get_version(self):
+        if isinstance(self.version, Exception):
+            raise self.version
+        return self.version
 
     def read_i2c_packet(self, mux_index, channel, device_addr, reg_addr, read_len):
         assert (mux_index, device_addr) == (1, 0x41)
@@ -292,21 +294,32 @@ def test_verify_restored_reports_mismatch():
     assert set(ctrl.verify_restored()) == {"OPT_RATE_LL"}
 
 
-class _Info:
-    def __init__(self, owns, factory):
-        self.firmware_owns_safety_state = owns
-        self.factory_image = factory
-
-
-@pytest.mark.parametrize("info, refused", [
-    (None, False),                      # older firmware
-    (_Info(False, None), False),
-    # Release/Debug enforce the envelope (pulse-width UL <= 660 us); a
-    # Factory build may not (console-fw factory-passthrough-unbounded), and
-    # an old one refuses the first write, which apply() rolls back.
-    (_Info(True, True), False),
-    (_Info(True, False), True),
+@pytest.mark.parametrize("version, refused", [
+    # Stock 1.8.2 range-checks pass-through writes on every image: refused.
+    ("1.8.2", True),
+    ("v1.8.2", True),
+    ("1.8.2-factory", True),            # refused the first write, 2026-11-24
+    ("1.8.2-debug", True),
+    ("1.8.2-3-gabc1234", True),         # past the tag but not Factory
+    # The patched Factory build (console-fw PR #107) passed seedless C_min.
+    ("1.8.2-1-g01cca7e-factory", False),
+    ("v1.8.2-4-gdeadbee-dirty-factory", False),
+    # Anything that is not 1.8.2 runs, so 1.8.3 needs no SDK change.
+    ("1.8.1", False),
+    ("v1.8.1", False),
+    ("1.8.3", False),
+    ("1.8.3-factory", False),
+    ("1.9.0", False),
+    ("1.8.20", False),
+    ("11.8.2", False),
+    # Unreadable: let through; apply()'s read-back is the backstop.
+    ("v0.0.0", False),
+    ("", False),
+    (None, False),
+    (RuntimeError("uart"), False),
 ])
-def test_unsupported_reason(info, refused):
-    reason = seedless_unsupported_reason(FakeConsole(boot_info=info))
+def test_unsupported_reason(version, refused):
+    reason = seedless_unsupported_reason(FakeConsole(version=version))
     assert bool(reason) is refused
+    if refused:
+        assert version in reason and "1.8.1" in reason

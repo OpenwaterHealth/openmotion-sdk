@@ -26,12 +26,13 @@ are widened (2.5 ms) and the rate lower limits lowered to 19 ms. Those
 changes, and the standard trigger config, are restored and read back at the
 end of every run, pass or fail. The module
 must be on the static phantom with the weight; if the first readouts do not
-look like the phantom, the run stops by itself. Console firmware that owns
-the laser-safety limits (1.8.2) enforces a WI-00015 envelope on its
-Release/Debug images that refuses the widened limits; there the run stops
-before the laser fires. Run it on 1.8.1 or on a Factory image whose
-pass-through allows the limits (a Factory build that refuses them fails the
-first seedless write and rolls back before the seed is turned off).
+look like the phantom, the run stops by itself. Console firmware 1.8.2
+range-checks pass-through laser writes and refuses the widened limits, so
+the run refuses 1.8.2 before the laser fires. Any other version runs: 1.8.1
+works, a later release is expected to, and so does the patched 1.8.2 Factory
+build (1.8.2-1-g01cca7e-factory, console-fw PR #107). A console that still
+refuses fails the first seedless write and rolls back before the seed is
+turned off.
 """
 
 from __future__ import annotations
@@ -243,8 +244,9 @@ def main(
         _emit_detail(output_func, "serial numbers: " + ", ".join(
             f"{k}={v or 'unprogrammed'}" for k, v in serials.items()))
 
-        # Before any laser: a console that will refuse the widened safety
-        # limits would only waste a nominal scan on the phantom.
+        # Before any laser: console firmware 1.8.2 refuses the widened
+        # safety limits, so a run on it would only waste a nominal scan on
+        # the phantom and then fail part-way.
         reason = seedless_unsupported_reason(iface.console)
         if reason:
             return fail(reason + ".")
