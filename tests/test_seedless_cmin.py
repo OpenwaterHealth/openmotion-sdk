@@ -500,22 +500,23 @@ class PerCamBench(FakeBench):
         return out
 
 
-def test_one_camera_out_of_brightness_fails_with_its_name():
+def test_one_camera_out_of_brightness_is_a_note_with_its_name():
     bench = PerCamBench(cam_gain={3: 0.90})
     result, _ = run(bench)
-    assert result.verdict == VERDICT_FAIL
-    assert "brightness not matched per camera" in result.problem
-    assert "R4 0.9" in result.problem
+    assert result.verdict == VERDICT_PASS, result.problem
+    note = next(n for n in result.notes
+                if "brightness not matched per camera" in n)
+    assert "R4 0.9" in note
     # Per-camera numbers are still in the result for the report.
     assert len(result.cameras) == 8
     assert restored(bench)
 
 
-def test_cmin_that_does_not_repeat_fails():
+def test_cmin_that_does_not_repeat_is_a_note():
     bench = PerCamBench(repeat_k=[1.0, 1.03, 1.0])
     result, _ = run(bench)
-    assert result.verdict == VERDICT_FAIL
-    assert "does not repeat within 2%" in result.problem
+    assert result.verdict == VERDICT_PASS, result.problem
+    assert any("does not repeat within 2%" in n for n in result.notes)
     assert all(c.repeat_spread == pytest.approx(0.03, rel=0.05)
                for c in result.cameras)
     assert restored(bench)
@@ -724,11 +725,11 @@ def test_warm_up_gates_on_total_output_not_the_camera_split():
     assert any("largest camera" in line and "0.8" in line for line in lines)
 
 
-def test_gate_failure_still_rechecks_the_seeded_image():
+def test_per_camera_note_still_rechecks_the_seeded_image():
     bench = PerCamBench(cam_gain={3: 0.90})
     result, lines = run(bench)
-    assert result.verdict == VERDICT_FAIL
-    assert "brightness not matched per camera" in result.problem
+    assert result.verdict == VERDICT_PASS, result.problem
+    assert any("brightness not matched per camera" in n for n in result.notes)
     assert len(result.nominal_after) == 8
     assert all(c.nominal_drift is not None for c in result.cameras)
     assert any("seed back ON" in line for line in lines)
@@ -819,12 +820,13 @@ def test_short_at_the_longest_pulse_takes_cmin_there_uncorrected():
     assert restored(bench)
 
 
-def test_short_at_the_longest_pulse_still_gates_each_camera():
+def test_short_at_the_longest_pulse_still_notes_each_camera():
     bench = PerCamBench(seedless_per_us=0.66 / 2150, cam_gain={3: 0.90})
     result, _ = run_own_current(bench)
-    assert result.verdict == VERDICT_FAIL
-    assert "brightness not matched per camera" in result.problem
-    assert "R4" in result.problem and "R5" not in result.problem
+    assert result.verdict == VERDICT_PASS, result.problem
+    note = next(n for n in result.notes
+                if "brightness not matched per camera" in n)
+    assert "R4" in note and "R5" not in note
     assert restored(bench)
 
 

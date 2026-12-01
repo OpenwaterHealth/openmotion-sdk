@@ -895,19 +895,23 @@ class SeedlessCminProcedure:
         # Gate failures are collected, not raised, so the seeded re-check
         # below still runs and the report has the drift either way.
         problems = []
+        # Per-camera brightness and repeatability are notes, not failures
+        # (Ethan 2026-12-01): the run is a diagnostic, and a module-to-module
+        # brightness offset at the longest pulse or a pulsatile target (on
+        # skin) are what it is there to show, not a reason to call it FAIL.
         # Each camera against the brightness the whole capture reached (1.0x
-        # when matched): one camera the average hides still fails.
+        # when matched): one camera the average hides is still named.
         level = combined.ratio if at_max else 1.0
         off = [c for c in cams
                if abs(c.ratio / level - 1.0) > s.camera_tolerance]
         if off:
-            problems.append(
-                "brightness not matched per camera (limit "
-                f"{s.camera_tolerance:.0%} of {level:.3f}x): "
+            result.notes.append(
+                "brightness not matched per camera (more than "
+                f"{s.camera_tolerance:.0%} from {level:.3f}x): "
                 + ", ".join(f"{c.label} {c.ratio:.3f}x" for c in off))
         noisy = [c for c in cams if not (c.repeat_spread <= s.repeat_spread_max)]
         if noisy:
-            problems.append(
+            result.notes.append(
                 f"C_min does not repeat within {s.repeat_spread_max:.0%}: "
                 + ", ".join(f"{c.label} {c.repeat_spread:.1%}" for c in noisy))
 
