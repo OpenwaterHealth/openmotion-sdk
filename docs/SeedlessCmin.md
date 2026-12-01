@@ -85,11 +85,15 @@ option (`--current-stepping`), off by default.
      overall.
   2. Raw C_min = the average of the three captures' contrast (each an
      average of per-frame ratios, sdk#148).
-  3. Each camera's brightness over the captures must be within 5 % of its
-     **own** nominal (`camera_tolerance`): the search matches the average, a
-     camera far from it is not measured at its own brightness.
-  4. The three captures must agree within 2 % per camera
-     (`repeat_spread_max`, (max - min) / mean).
+  3. Each camera's brightness over the captures is compared with its
+     **own** nominal (`camera_tolerance`, 5 %): the search matches the
+     average, so a camera far from it is not measured at its own
+     brightness. A miss is a **note** in the report, not a FAIL (Ethan,
+     2026-12-01: at the longest pulse the two modules routinely sit ~10 %
+     apart, 0.69x vs 0.63x).
+  4. The three captures are compared per camera (`repeat_spread_max`, 2 %,
+     (max - min) / mean). A miss is a **note**, not a FAIL (a pulsatile
+     target such as skin moves it).
   5. Seedless contrast falls as the image brightens, so a camera at 0.98x
      reads a little high. A least-squares slope of contrast against
      brightness, per camera, from the bursts at the matched current (from
@@ -104,7 +108,7 @@ option (`--current-stepping`), off by default.
      (`nominal_drift_max`), so neither the phantom nor the laser moved
      during the run. `nominal_recheck=False` skips it.
   The overall C_min is the average of the per-camera values. A run that
-  fails any of these still reports the numbers, marked not confirmed, and
+  fails step 1 or 6 still reports the numbers, marked not confirmed, and
   still re-measures the seeded image after the restore.
 * Nothing about the unit's WI-00015 setup is required (laser engineer,
   2026-11-30): the run is a diagnostic for any machine. The TA drive
