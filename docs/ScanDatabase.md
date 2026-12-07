@@ -361,8 +361,14 @@ Differences from the live `CsvSink` file:
   `0.0` instead of an empty cell.
 - `temp_*` cells are empty for sessions recorded before schema v2
   added `session_data.temp` (issue #221).
-- The IMU columns (`imu_*`, schema v3) are not part of the corrected CSV;
-  read them with `ScanDatabase.get_imu_frames` or `iter_session_data`.
+- `include_imu=True` (both modes) appends the per-frame IMU motion
+  averages (`imu_*`, schema v3) per side, after every other column:
+  `imu_n_samples_left`, `imu_accel_dev_g_left`, `imu_gyro_dps_left`, then
+  the same three for `right`. Cells are empty for a scan recorded without
+  `ScanRequest.imu_motion`, and the two averages are empty for a frame
+  whose interval held no IMU sample (`imu_n_samples` 0). Without the flag
+  the IMU data is left out; read it with `ScanDatabase.get_imu_frames` or
+  `iter_session_data`.
 
 Pre-#92 Step F sessions raise `RuntimeError` — their `frame_id` rows
 are all the sentinel `-1`, so the row layout can't be reconstructed.

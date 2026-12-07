@@ -48,14 +48,26 @@ logger = logging.getLogger(
 )
 
 
-def _corrected_columns(reduced_mode: bool, include_quality: bool = False) -> list[str]:
+# Export-only per-side IMU motion columns (bloodflow-app#807): the
+# per-frame IMU averages ImuFrameStage stores on session_data
+# (``ScanRequest.imu_motion``), one set per sensor side.
+_IMU_FIELDS = ("imu_n_samples", "imu_accel_dev_g", "imu_gyro_dps")
+IMU_EXPORT_COLUMNS = tuple(
+    f"{field}_{side}" for side in ("left", "right") for field in _IMU_FIELDS
+)
+
+
+def _corrected_columns(reduced_mode: bool, include_quality: bool = False,
+                       include_imu: bool = False) -> list[str]:
     """CsvSink's corrected-CSV columns (sans the frame_id / timestamp_s
     prefix), taken from the live writer's own header lists so the two
-    layouts cannot drift; plus the export-only quality columns."""
+    layouts cannot drift; plus the export-only quality and IMU columns."""
     cols = list((_REDUCED_HEADERS if reduced_mode else _NORMAL_HEADERS)[2:])
     if include_quality and not reduced_mode:
         cols += [f"quality_l{i}" for i in range(1, 9)]
         cols += [f"quality_r{i}" for i in range(1, 9)]
+    if include_imu:
+        cols += list(IMU_EXPORT_COLUMNS)
     return cols
 
 
@@ -65,6 +77,7 @@ def materialize_corrected_csv(
     output_path: str,
     *,
     include_quality: bool = False,
+    include_imu: bool = False,
 ) -> str:
     """
     Read ``session_data`` for ``session_id`` and write a corrected-format
@@ -79,6 +92,14 @@ def materialize_corrected_csv(
 
     When ``include_quality`` is True (non-reduced mode only), per-camera
     ``quality_l1`` … ``quality_r8`` columns are appended.
+
+    When ``include_imu`` is True, the per-frame IMU motion averages
+    (``ScanRequest.imu_motion``; see ``ImuFrameMotion``) are appended as
+    ``imu_n_samples_<side>``, ``imu_accel_dev_g_<side>`` and
+    ``imu_gyro_dps_<side>`` for ``left`` then ``right``. Cells are empty
+    for a side/frame without IMU data, which covers scans recorded without
+    ``imu_motion`` and frames whose interval held no IMU sample
+    (``imu_n_samples`` is then 0 and the two averages are empty).
 
     Raises ``ValueError`` if the session doesn't exist, or
     ``RuntimeError`` if the session was recorded before #92 Step F
@@ -115,6 +136,8 @@ def materialize_corrected_csv(
         )
         if emit_quality:
             select_cols += ", quality"
+        if include_imu:
+            select_cols += ", imu_n_samples, imu_accel_dev_g, imu_gyro_dps"
         cur = db._connection().execute(
             f"""
             SELECT {select_cols}
@@ -125,7 +148,8 @@ def materialize_corrected_csv(
             (session_id,),
         )
 
-        cols = _corrected_columns(reduced_mode, include_quality=emit_quality)
+        cols = _corrected_columns(reduced_mode, include_quality=emit_quality,
+                                  include_imu=include_imu)
         rows_written = 0
         first_frame_id: Optional[int] = None
 
@@ -160,6 +184,7 @@ def materialize_corrected_csv(
                 mean      = db_row[7]
                 temp      = db_row[8]
                 quality   = db_row[9] if emit_quality else None
+                imu = db_row[-3:] if include_imu else None
 
                 if first_frame_id is None:
                     first_frame_id = fid
@@ -172,6 +197,7 @@ def materialize_corrected_csv(
                             n = max(1, acc["count"])
                             vals[f"bfi_{sd}"] = round(acc["bfi"] / n, 6)
                             vals[f"bvi_{sd}"] = round(acc["bvi"] / n, 6)
+                        vals.update(buf_vals)
                         _emit(w, buf_fid, buf_ts, vals)
                     else:
                         _emit(w, buf_fid, buf_ts, buf_vals)
@@ -182,6 +208,15 @@ def materialize_corrected_csv(
                 buf_fid = fid
                 if buf_ts is None or ts < buf_ts:
                     buf_ts = ts
+
+                # Every camera row of a side/frame carries the same IMU
+                # values (ImuFrameStage stamps them per side); the first
+                # non-NULL one wins.
+                if imu is not None and imu[0] is not None:
+                    sd = "left" if side_int == 0 else "right"
+                    for field, value in zip(_IMU_FIELDS, imu):
+                        if value is not None:
+                            buf_vals.setdefault(f"{field}_{sd}", value)
 
                 if reduced_mode:
                     sd_name = "left" if side_int == 0 else "right"
@@ -211,6 +246,7 @@ def materialize_corrected_csv(
                         n = max(1, acc["count"])
                         vals[f"bfi_{sd}"] = round(acc["bfi"] / n, 6)
                         vals[f"bvi_{sd}"] = round(acc["bvi"] / n, 6)
+                    vals.update(buf_vals)
                     _emit(w, buf_fid, buf_ts, vals)
                 else:
                     _emit(w, buf_fid, buf_ts, buf_vals)

@@ -84,3 +84,83 @@ def test_export_header_matches_live_writer(tmp_path):
     expected += [f"quality_l{i}" for i in range(1, 9)]
     expected += [f"quality_r{i}" for i in range(1, 9)]
     assert header == expected
+
+
+def _imu_row(frame_id, cam_id, side, n, accel, gyro, **kw):
+    r = _row(frame_id, cam_id, **kw)
+    r.update(side=side, imu_n_samples=n, imu_accel_dev_g=accel,
+             imu_gyro_dps=gyro)
+    return r
+
+
+def test_export_appends_imu_columns(tmp_path):
+    """include_imu appends the per-frame IMU averages per side; a frame
+    with no IMU sample (n=0) or no IMU data at all leaves the cells
+    empty, and the IMU columns come after everything else."""
+    db_path, sid = _make_db(tmp_path, [
+        _imu_row(10, 0, 0, 1, 0.012, 3.5),
+        _imu_row(10, 1, 0, 1, 0.012, 3.5),
+        _imu_row(10, 0, 1, 2, 0.020, 7.25),
+        _imu_row(11, 0, 0, 0, None, None),
+        _imu_row(11, 0, 1, 1, 0.031, 1.0),
+        _row(12, 0),                          # recorded without imu_motion
+    ])
+    out = str(tmp_path / "out.csv")
+    materialize_corrected_csv(db_path, sid, out, include_quality=True,
+                              include_imu=True)
+
+    with open(out, newline="", encoding="utf-8") as fh:
+        header = next(csv.reader(fh))
+    imu_cols = [f"{f}_{s}" for s in ("left", "right")
+                for f in ("imu_n_samples", "imu_accel_dev_g", "imu_gyro_dps")]
+    assert header[-len(imu_cols):] == imu_cols
+    assert header[:-len(imu_cols)][-1] == "quality_r8"
+
+    rows = _read(out)
+    assert [r["frame_id"] for r in rows] == ["10", "11", "12"]
+    assert rows[0]["imu_n_samples_left"] == "1"
+    assert float(rows[0]["imu_accel_dev_g_left"]) == pytest.approx(0.012)
+    assert float(rows[0]["imu_gyro_dps_left"]) == pytest.approx(3.5)
+    assert rows[0]["imu_n_samples_right"] == "2"
+    assert float(rows[0]["imu_gyro_dps_right"]) == pytest.approx(7.25)
+    assert rows[1]["imu_n_samples_left"] == "0"
+    assert rows[1]["imu_accel_dev_g_left"] == ""
+    assert rows[1]["imu_gyro_dps_left"] == ""
+    assert float(rows[1]["imu_accel_dev_g_right"]) == pytest.approx(0.031)
+    assert all(rows[2][c] == "" for c in imu_cols)
+    # The rest of the row is unaffected.
+    assert float(rows[0]["bfi_l1"]) == pytest.approx(4.0)
+
+
+def test_export_imu_columns_reduced_mode(tmp_path):
+    """Reduced-mode exports carry the IMU columns too."""
+    db_path = str(tmp_path / "scans.db")
+    db = ScanDatabase(db_path=db_path)
+    sid = db.create_session(
+        session_label="s1", session_start=1.0, session_notes=None,
+        session_meta={"data_semantics": "final",
+                      "sdk_flags": {"reduced_mode": True}},
+    )
+    db.insert_session_data_rows([
+        {**_imu_row(10, -1, 0, 1, 0.01, 2.0), "session_id": sid},
+        {**_imu_row(10, -1, 1, 1, 0.02, 4.0), "session_id": sid},
+    ])
+    db.close()
+    out = str(tmp_path / "out.csv")
+    materialize_corrected_csv(db_path, sid, out, include_imu=True)
+
+    rows = _read(out)
+    assert len(rows) == 1
+    assert float(rows[0]["bfi_left"]) == pytest.approx(4.0)
+    assert float(rows[0]["imu_gyro_dps_left"]) == pytest.approx(2.0)
+    assert float(rows[0]["imu_accel_dev_g_right"]) == pytest.approx(0.02)
+
+
+def test_export_without_imu_flag_is_unchanged(tmp_path):
+    """IMU data in the DB never changes the default export layout."""
+    db_path, sid = _make_db(tmp_path, [_imu_row(10, 0, 0, 1, 0.01, 2.0)])
+    out = str(tmp_path / "out.csv")
+    materialize_corrected_csv(db_path, sid, out)
+    with open(out, newline="", encoding="utf-8") as fh:
+        header = next(csv.reader(fh))
+    assert header == list(_NORMAL_HEADERS)
