@@ -105,7 +105,9 @@ judging it.
 | Camera AVDD / DOVDD / DVDD | 2.8 / 1.8 / 1.2 V ±10 % | sensor nominal |
 | Camera temperature | 10 to 75 °C | |
 | Frames per camera | at least 95 % of 40 frames/s, none missing | |
-| Laser light at a camera, laser photodiode current | not set yet (INFO) | need readings from a unit that fires |
+| Laser light at a camera | at least 10 above the laser-off level | a floor for "sees the laser at all"; a healthy bench unit on the phantom read 57 to 204 depending on the camera |
+| Laser monitor photodiode | recorded only | on the bench it read the same in the laser-off frame as during pulses (769 vs 781 mA), so it does not yet tell a firing laser from a dark one |
+| Trigger pulses | at least 90 % of 40 per second | bench: 204 camera and 204 laser pulses in a 5 s scan |
 
 The voltage windows are the schematic's nominal values with a tolerance chosen
 from one bench unit (the negative rails read 5 to 7 % low there, through their

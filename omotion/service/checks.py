@@ -258,8 +258,12 @@ class ServiceLimits:
     #: Most frames a camera may skip inside the scan.
     max_missing_frames: int = 0
     #: Laser light at a camera: mean with the laser minus mean without, DN.
-    min_light_dn: Optional[float] = None
-    #: Laser output photodiode current during laser pulses, mA.
+    #: A floor for "sees the laser at all": a healthy bench unit on the
+    #: phantom reads 57 to 204 depending on the camera's position.
+    min_light_dn: Optional[float] = 10.0
+    #: Laser monitor photodiode during laser pulses, mA. Not judged: on the
+    #: bench it read the same in the laser-off frame as during pulses (769 vs
+    #: 781), so it does not yet tell a firing laser from a dark one.
     min_laser_pdc_ma: Optional[float] = None
     #: Lowest share of the expected trigger pulses the console must count.
     min_trigger_fraction: float = 0.9
@@ -1413,8 +1417,9 @@ class ServiceRunner:
                     f"{label} gave no usable pictures to measure the light."))
             else:
                 section.add(range_check(
-                    f"{key}.light", f"{label} laser light seen", light - dark,
-                    lo=limits.min_light_dn, unit="", decimals=1,
+                    f"{key}.light",
+                    f"{label} laser light seen (brightness above laser-off level)",
+                    light - dark, lo=limits.min_light_dn, unit="", decimals=1,
                     note=f"{label} sees too little laser light. Check that "
                          "the module sits flat on the phantom and that the "
                          "laser fibre is connected. If the other cameras are "

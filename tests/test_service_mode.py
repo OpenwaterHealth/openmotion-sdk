@@ -506,7 +506,7 @@ def test_limits_left_unset_record_without_judging():
                   for s in CONSOLE_SUPPLIES)
     report, _runner, _lines = run_unit(limits=ServiceLimits(
         fan_spinup_s=0.0, supplies=unset, power_good_expected=None,
-        camera_avdd_v=None))
+        camera_avdd_v=None, min_light_dn=None))
     assert report.verdict == PASS
     for key in ("console.supplies.vta_v", "console.power_good.seed_pos_pg",
                 "left.camera1.avdd_v", "left.camera1.light", "laser.photodiode"):
