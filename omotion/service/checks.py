@@ -15,8 +15,9 @@ it.
 
 Sources for the numbers:
 
-* console power monitor channels: Console Board Schematic DVT-1B (700-00010
-  rev 0.5) sheet 15, two ADS7828 at 0x48 (voltages) and 0x4B (currents);
+* console power monitor channels and scaling: Console Board Schematic DVT-1B
+  (700-00010 rev 0.5) sheet 15, two ADS7828 at 0x48 (voltages) and 0x4B
+  (currents), in the order the console firmware samples them;
 * board temperature windows, fan speed and the laser temperature trip:
   ``scripts/hardware_unit_test.py`` (TR-00052 s4.3, console fw
   ``safety_envelope.h``);
@@ -120,10 +121,13 @@ INTERLOCKS = (
     (TRIG_INTERLOCK_FPGA_ATTEST, "the laser chip program check has not passed"),
 )
 
-#: ADC volts -> rail volts (11:1 divider) and ADC volts -> amps (0.25 V/A),
-#: the same factors the test app's Console page logs with.
-SUPPLY_VOLTS_PER_ADC_VOLT = 1.0 / 0.0909
-SUPPLY_AMPS_PER_ADC_VOLT = 1.0 / 0.25
+#: Console supply monitor scaling (schematic 700-00010 sheets 3-15).
+#: Positive rails: 100k/10k divider, rail = 11 x ADC volts.
+#: Negative rails: inverting x0.1 amplifier, rail = -10 x ADC volts.
+#: Currents: 0.25 V per amp on every channel.
+SUPPLY_POSITIVE_V_PER_ADC_V = 11.0
+SUPPLY_NEGATIVE_V_PER_ADC_V = -10.0
+SUPPLY_A_PER_ADC_V = 4.0
 
 
 @dataclass(frozen=True)
@@ -136,52 +140,87 @@ class Supply:
     kind: str                  # "voltage" or "current"
     lo: Optional[float] = None
     hi: Optional[float] = None
+    scale: Optional[float] = None   # rail units per ADC volt; None = by kind
 
     @property
     def unit(self) -> str:
         return "V" if self.kind == "voltage" else "A"
 
     def convert(self, adc_volts: float) -> float:
-        factor = (SUPPLY_VOLTS_PER_ADC_VOLT if self.kind == "voltage"
-                  else SUPPLY_AMPS_PER_ADC_VOLT)
+        factor = self.scale
+        if factor is None:
+            factor = (SUPPLY_POSITIVE_V_PER_ADC_V if self.kind == "voltage"
+                      else SUPPLY_A_PER_ADC_V)
         return float(adc_volts) * factor
 
 
-# Channel order is the schematic's. Limits are filled in only where the
-# expected value is established; None records the reading without judging.
+def _window(nominal: float, tolerance: float) -> dict:
+    """lo/hi for a rail: nominal +/- tolerance (a fraction), sign-safe."""
+    a, b = nominal * (1 - tolerance), nominal * (1 + tolerance)
+    return {"lo": round(min(a, b), 2), "hi": round(max(a, b), 2)}
+
+
+# ``index`` is the position in read_pdu_mon(), which is NOT the ADC channel
+# number: the console firmware builds the ADS7828 channel-select bits by
+# reversing the 3-bit index (ads7828.c), which samples channels in the order
+# 0, 1, 4, 5, 2, 3, 6, 7. So index 2 is ADC channel 4, and so on. Confirmed on
+# the bench (index 2 reads the 8.8 V seed rail, not the 5 V EE rail).
+#
+# Voltage windows are the schematic's nominal +/-10 % (+/-15 % for the two
+# negative rails, which are measured through an inverting amplifier and read
+# 5-7 % low on the first bench unit). The main input takes a 12 V to 24 V
+# supply. Currents depend on what the unit is doing and are recorded only.
 CONSOLE_SUPPLIES: tuple[Supply, ...] = (
-    Supply(0, "console_v", "Console logic supply voltage", "CONSOLE_VSNS", "voltage"),
-    Supply(1, "tec_v", "Laser cooler (TEC) supply voltage", "3V3_TEC_VSNS", "voltage"),
-    Supply(2, "ee_v", "Safety monitor (EE) supply voltage", "EE_VSNS", "voltage"),
-    Supply(3, "opt_v", "Safety monitor (OPT) supply voltage", "OPT_VSNS", "voltage"),
-    Supply(4, "seed_v", "Seed laser supply voltage, positive", "SEED_VSNS", "voltage"),
-    Supply(5, "seed_neg_v", "Seed laser supply voltage, negative", "SEED_NEG_VSNS", "voltage"),
-    Supply(6, "vta_v", "Laser amplifier (TA) supply voltage, positive", "VTA_VSNS", "voltage"),
-    Supply(7, "ta_neg_v", "Laser amplifier (TA) supply voltage, negative", "TA_NEG_VSNS", "voltage"),
+    Supply(0, "console_v", "Console logic supply voltage (5.3 V)",
+           "CONSOLE_VSNS", "voltage", **_window(5.3, 0.10)),
+    Supply(1, "tec_v", "Laser cooler (TEC) supply voltage (5 V)",
+           "3V3_TEC_VSNS", "voltage", **_window(5.0, 0.10)),
+    Supply(4, "ee_v", "Safety monitor (EE) supply voltage (5 V)",
+           "EE_VSNS", "voltage", **_window(5.0, 0.10)),
+    Supply(5, "opt_v", "Safety monitor (OPT) supply voltage (6 V)",
+           "OPT_VSNS", "voltage", **_window(6.0, 0.10)),
+    Supply(2, "seed_v", "Seed laser supply voltage, positive (8.8 V)",
+           "SEED_VSNS", "voltage", **_window(8.8, 0.10)),
+    Supply(3, "seed_neg_v", "Seed laser supply voltage, negative (-8.8 V)",
+           "SEED_NEG_VSNS", "voltage", scale=SUPPLY_NEGATIVE_V_PER_ADC_V,
+           **_window(-8.8, 0.15)),
+    Supply(6, "vta_v", "Laser amplifier (TA) supply voltage, positive (12 V)",
+           "VTA_VSNS", "voltage", **_window(12.0, 0.10)),
+    Supply(7, "ta_neg_v", "Laser amplifier (TA) supply voltage, negative (-11.5 V)",
+           "TA_NEG_VSNS", "voltage", scale=SUPPLY_NEGATIVE_V_PER_ADC_V,
+           **_window(-11.48, 0.15)),
+    Supply(14, "main_v", "Main power input voltage (12 V to 24 V supply)",
+           "12V_MAIN_VSNS", "voltage", lo=11.0, hi=26.4),
     Supply(8, "console_i", "Console logic supply current", "CONSOLE_ISIN", "current"),
     Supply(9, "tec_i", "Laser cooler (TEC) supply current", "3V3_TEC_ISNS", "current"),
-    Supply(10, "ee_i", "Safety monitor (EE) supply current", "EE_ISNS", "current"),
-    Supply(11, "opt_i", "Safety monitor (OPT) supply current", "OPT_ISNS", "current"),
-    Supply(12, "seed_i", "Seed laser supply current", "SEED_ISNS", "current"),
-    Supply(13, "vta_i", "Laser amplifier (TA) supply current", "VTA_ISNS", "current"),
-    Supply(14, "main_v", "Main 12 V supply voltage", "12V_MAIN_VSNS", "voltage"),
-    Supply(15, "main_i", "Main 12 V supply current", "12V_MAIN_ISNS", "current"),
+    Supply(12, "ee_i", "Safety monitor (EE) supply current", "EE_ISNS", "current"),
+    Supply(13, "opt_i", "Safety monitor (OPT) supply current", "OPT_ISNS", "current"),
+    Supply(10, "seed_i", "Seed laser supply current", "SEED_ISNS", "current"),
+    Supply(11, "vta_i", "Laser amplifier (TA) supply current", "VTA_ISNS", "current"),
+    Supply(15, "main_i", "Main power input current", "12V_MAIN_ISNS", "current"),
 )
 
 #: Power-good inputs of the console's I/O expander (PCA9535 at 0x20,
-#: schematic sheet 15). Bit number -> (key, plain name, net).
+#: schematic sheet 15): bit -> (key, plain name, net).
+#:
+#: On board 700-00010 rev 0.5 (DVT-1B) only SEED_POS_PWR_PG can be read: it is
+#: the one input with a pull-up. The other power-good nets either have no
+#: pull-up on their open-drain source or are not connected (net-name
+#: mismatches), so their bits float and mean nothing. They are listed in
+#: POWER_GOOD_UNREADABLE and reported as a raw value only. The supply
+#: voltages above are the real check of those rails.
 POWER_GOOD_SIGNALS = (
-    (0, "console_pg1", "Console logic supply 1", "CONSOLE_PG1"),
-    (1, "tec_pg", "Laser cooler (TEC) supply", "TEC_PG"),
-    (2, "ta_seed_main_pg", "Laser driver logic supply", "TA_SEED_MAIN_PG"),
-    (3, "ee_pg", "Safety monitor (EE) supply", "EE_PWR_PG"),
-    (4, "opt_pg", "Safety monitor (OPT) supply", "OPT_PWR_PG"),
     (5, "seed_pos_pg", "Seed laser supply, positive", "SEED_POS_PWR_PG"),
-    (6, "seed_neg_pg", "Seed laser supply, negative", "SEED_NEG_PWR_PG"),
-    (8, "ta_pos_pg", "Laser amplifier (TA) supply, positive", "TA_POS_PWR_PG"),
-    (9, "ta_neg_pg", "Laser amplifier (TA) supply, negative", "TA_NEG_PWR_PG"),
-    (10, "console_pg2", "Console logic supply 2", "CONSOLE_PG2"),
 )
+POWER_GOOD_UNREADABLE = (
+    (0, "CONSOLE_PG1"), (1, "TEC_PG"), (2, "TA_SEED_MAIN_PG"),
+    (3, "EE_PWR_PG"), (4, "OPT_PWR_PG"), (6, "SEED_NEG_PWR_PG"),
+    (8, "TA_POS_PWR_PG"), (9, "TA_NEG_PWR_PG"), (10, "CONSOLE_PG2"),
+)
+
+#: Console fan number (get_fan_rpm index) -> connector on the main board
+#: (console firmware if_commands.c; connector J19 has no speed reading).
+FAN_CONNECTORS = {1: "J18", 2: "J10", 3: "J6"}
 
 
 @dataclass
@@ -202,9 +241,10 @@ class ServiceLimits:
     fan_spinup_s: float = 3.0
 
     # Camera supply rails, V (on-die monitor) and die temperature, C.
-    camera_avdd_v: Optional[tuple] = None
-    camera_dovdd_v: Optional[tuple] = None
-    camera_dvdd_v: Optional[tuple] = None
+    # Nominal 2.8 / 1.8 / 1.2 V, +/-10 %.
+    camera_avdd_v: Optional[tuple] = (2.52, 3.08)
+    camera_dovdd_v: Optional[tuple] = (1.62, 1.98)
+    camera_dvdd_v: Optional[tuple] = (1.08, 1.32)
     camera_temp_c: tuple = (10.0, 75.0)
 
     # Accelerometer at rest: |a| in g (ICM-20948 at +/-16 g, 2048 LSB/g).
@@ -226,8 +266,10 @@ class ServiceLimits:
 
     # Console supplies are in CONSOLE_SUPPLIES (per channel).
     supplies: tuple = CONSOLE_SUPPLIES
-    #: Expected power-good bits; None records them without judging.
-    power_good_expected: Optional[dict] = None
+    #: Expected state of each readable power-good input (POWER_GOOD_SIGNALS);
+    #: None records them without judging.
+    power_good_expected: Optional[dict] = field(
+        default_factory=lambda: {"seed_pos_pg": True})
 
 
 def _finite(value) -> Optional[float]:
@@ -699,8 +741,10 @@ class ServiceRunner:
         console = self.iface.console
         section = self._section(
             "console.power_good", "Power-good signals", PART_CONSOLE,
-            "Each power supply on the console board reports whether its "
-            "output is in regulation.")
+            "A power supply on the console board reports whether its "
+            "output is in regulation. On this board revision only the seed "
+            "laser supply can be read; the other supplies are checked by "
+            "their measured voltage.")
         expected = self.limits.power_good_expected
 
         def read():
@@ -728,6 +772,9 @@ class ServiceRunner:
                         expected="good" if want else "NOT good",
                         note="This supply does not report a good output. The "
                              "console main board needs repair or replacement."))
+            section.add(info(
+                "console.power_good.raw", "Power-status reader, raw value",
+                f"0x{word:04X}"))
         self._guard(section, "console.power_good.read", "Power-good signals", read)
         self._close(section)
 
@@ -803,11 +850,13 @@ class ServiceRunner:
             for index in (1, 2, 3):
                 rpm = console.get_fan_rpm(index)
                 section.add(range_check(
-                    f"console.fans.fan{index}", f"Fan {index} speed",
+                    f"console.fans.fan{index}",
+                    f"Fan {index} speed (connector {FAN_CONNECTORS[index]})",
                     None if rpm is None else float(rpm),
                     lo=float(limits.fan_min_rpm), unit="RPM", decimals=0,
                     note=f"Fan {index} is stopped or slow. Check that it is "
-                         "plugged in and turns freely; replace the fan."))
+                         f"plugged into connector {FAN_CONNECTORS[index]} and "
+                         "turns freely; replace the fan."))
         self._guard(section, "console.fans", "Fans", run)
         self._close(section)
 

@@ -72,8 +72,11 @@ class FakeConsole:
             "fpgas": {"ta": True, "seed": True, "ee": True, "opt": True},
             "all_present": True,
         }
-        self.power_good = 0x077F
-        self.pdu_volts = [0.5] * 16
+        # Both as read from a bench console (QXO410100029, 2026-12-11).
+        self.power_good = 0x00A0
+        self.pdu_volts = [0.5031, 0.4542, 0.7949, 0.8168, 0.4499, 0.5501,
+                          1.1056, 1.0885, 0.1306, 0.2234, 0.0971, 0.0031,
+                          0.0171, 0.0232, 2.1276, 0.2198]
         self.temperatures = (30.0, 31.0, 32.0)
         self.fan_rpm = {1: 6000, 2: 6100, 3: 5900}
         self.fan_pct = 10
@@ -350,16 +353,8 @@ class FakeUnit:
 
 #: Limits with every judged value switched on, so a healthy fake passes all.
 def full_limits(**overrides):
-    supplies = tuple(
-        Supply(s.index, s.key, s.name, s.net, s.kind, lo=s.convert(0.4),
-               hi=s.convert(0.6)) for s in CONSOLE_SUPPLIES)
     limits = ServiceLimits(
-        supplies=supplies,
-        camera_avdd_v=(2.66, 2.94), camera_dovdd_v=(1.71, 1.89),
-        camera_dvdd_v=(1.14, 1.26),
         min_light_dn=50.0, min_laser_pdc_ma=100.0,
-        power_good_expected={key: True for _b, key, _n, _net in
-                             service_checks.POWER_GOOD_SIGNALS},
         fan_spinup_s=0.0, scan_duration_s=5.0)
     for name, value in overrides.items():
         setattr(limits, name, value)
@@ -472,17 +467,36 @@ def test_healthy_unit_measurements_are_reported():
         LIGHT_LEVEL - PEDESTAL)
     assert check(report, "laser.photodiode").value == pytest.approx(250.0)
     assert check(report, "laser.photodiode_dark").measured == "2.0 mA"
-    assert check(report, "console.supplies.vta_v").measured == "5.50 V"
-    assert check(report, "console.supplies.vta_i").measured == "2.00 A"
+    # The firmware samples the ADC channels in the order 0, 1, 4, 5, 2, 3,
+    # 6, 7, and the negative rails come through an inverting amplifier.
+    measured = {key: check(report, f"console.supplies.{key}").measured
+                for key in ("console_v", "tec_v", "ee_v", "opt_v", "seed_v",
+                            "seed_neg_v", "vta_v", "ta_neg_v", "main_v",
+                            "ee_i", "seed_i", "main_i")}
+    assert measured == {
+        "console_v": "5.53 V", "tec_v": "5.00 V", "ee_v": "4.95 V",
+        "opt_v": "6.05 V", "seed_v": "8.74 V", "seed_neg_v": "-8.17 V",
+        "vta_v": "12.16 V", "ta_neg_v": "-10.88 V", "main_v": "23.40 V",
+        "ee_i": "0.07 A", "seed_i": "0.39 A", "main_i": "0.88 A"}
+    assert check(report, "console.supplies.seed_neg_v").allowed == \
+        "-10.12 to -7.48 V"
+    assert check(report, "console.supplies.main_i").status == INFO
+    assert check(report, "console.power_good.seed_pos_pg").status == PASS
+    assert check(report, "console.power_good.raw").measured == "0x00A0"
+    assert "J18" in check(report, "console.fans.fan1").name
     assert check(report, "console.fpga_version.ta").measured == "1.2.3 (ID 0x44)"
     assert check(report, "console.hours").measured == "10.0 hours"
     assert check(report, "left.imu.gravity").measured == "1.06 g"
 
 
 def test_limits_left_unset_record_without_judging():
-    report, _runner, _lines = run_unit(limits=ServiceLimits(fan_spinup_s=0.0))
+    unset = tuple(Supply(s.index, s.key, s.name, s.net, s.kind, scale=s.scale)
+                  for s in CONSOLE_SUPPLIES)
+    report, _runner, _lines = run_unit(limits=ServiceLimits(
+        fan_spinup_s=0.0, supplies=unset, power_good_expected=None,
+        camera_avdd_v=None))
     assert report.verdict == PASS
-    for key in ("console.supplies.vta_v", "console.power_good.tec_pg",
+    for key in ("console.supplies.vta_v", "console.power_good.seed_pos_pg",
                 "left.camera1.avdd_v", "left.camera1.light", "laser.photodiode"):
         assert check(report, key).status == INFO
 
@@ -547,16 +561,19 @@ def test_supply_out_of_range_names_the_rail_and_its_limits():
     report, _runner, _lines = run_unit(unit)
     row = check(report, "console.supplies.vta_v")
     assert (row.status, row.measured, row.allowed) == (
-        FAIL, "2.20 V", "4.40 to 6.60 V")
+        FAIL, "2.20 V", "10.80 to 13.20 V")
     assert "VTA_VSNS" in row.name
     assert failed_keys(report) == ["console.supplies.vta_v"]
 
 
 def test_power_good_signal_low():
     unit = FakeUnit()
-    unit.console.power_good &= ~(1 << 8)
+    unit.console.power_good &= ~(1 << 5)
     report, _runner, _lines = run_unit(unit)
-    assert failed_keys(report) == ["console.power_good.ta_pos_pg"]
+    assert failed_keys(report) == ["console.power_good.seed_pos_pg"]
+    # The inputs that float on this board revision are not judged.
+    assert not [c for _s, c in report.checks()
+                if c.key.startswith("console.power_good.") and "tec" in c.key]
 
 
 def test_stopped_fan():
@@ -628,7 +645,7 @@ def test_camera_supply_voltage_out_of_range():
     report, _runner, _lines = run_unit(unit)
     row = check(report, "right.camera6.avdd_v")
     assert (row.status, row.measured, row.allowed) == (
-        FAIL, "2.41 V", "2.66 to 2.94 V")
+        FAIL, "2.41 V", "2.52 to 3.08 V")
     assert failed_keys(report) == ["right.camera6.avdd_v"]
 
 
@@ -752,7 +769,7 @@ def test_problems_are_printed_for_the_operator_and_passes_are_detail():
     unit.console.fan_rpm[1] = 100
     _report, _runner, lines = run_unit(unit)
     text = "\n".join(lines)
-    assert "FAIL: Fan 1 speed = 100 RPM (allowed: at least 4000 RPM)" in text
+    assert "FAIL: Fan 1 speed (connector J18) = 100 RPM (allowed: at least 4000 RPM)" in text
     assert "# PASS: Fan 2 speed" in text
     assert "*** The laser is ON." in text and "The laser is OFF." in text
 
@@ -825,7 +842,8 @@ def test_json_report_carries_raw_values_and_counts():
     assert data["summary"]["failed_parts"] == ["Console", "Left sensor module"]
     rows = {c["key"]: c for s in data["sections"] for c in s["checks"]}
     assert rows["console.fans.fan1"] == {
-        "key": "console.fans.fan1", "name": "Fan 1 speed", "result": "FAIL",
+        "key": "console.fans.fan1", "name": "Fan 1 speed (connector J18)",
+        "result": "FAIL",
         "measured": "100 RPM", "allowed": "at least 4000 RPM",
         "note": rows["console.fans.fan1"]["note"], "value": 100.0}
     json.dumps(data)                                # everything serialises
@@ -915,7 +933,7 @@ def test_script_fails_a_faulty_unit_and_names_the_part(script, tmp_path):
     assert code == 1
     assert lines[-1] == "Final result: FAIL"
     assert "Parts with a failed check: Console" in lines
-    assert any("FAIL: Fan 3 speed = 0 RPM" in line for line in lines)
+    assert any("FAIL: Fan 3 speed (connector J6) = 0 RPM" in line for line in lines)
 
 
 def test_script_sensor_selection_and_no_laser(script, tmp_path):
