@@ -40,6 +40,7 @@ Three-tier API: facade → device wrapper → transport.
 | Workflow | `omotion/ScanWorkflow.py` | 1110 | Full acquisition orchestration. Owns hardware bring-up + lifecycle; feeds frames into the pipeline. |
 | Workflow | `omotion/CalibrationWorkflow.py` | 1643 | Per-camera gain / I_max calibration. |
 | Procedure | `omotion/calibration/` | — | Auditable WI-00015 laser and safety calibration workflows, hardware adapters, and reports. |
+| Procedure | `omotion/service/` | — | Service Mode: one-shot electrical and functional self-test with a pass/fail RMA report (`python -m omotion.scripts.service_mode`). Limits in `checks.ServiceLimits`. See `docs/ServiceMode.md`. |
 | **Science** | `omotion/pipeline/` | — | **Stage-based BFI/BVI pipeline** (`sources`, stages in `pipeline.py`, `sinks`, `runner`, `factory`, `pedestal`, `batch`, `tee`, `telemetry`). **The science lives here.** Full reference: `docs/SciencePipeline.md`. |
 | Science | `omotion/MotionProcessing.py` | 730 | Wire-level histogram packet **parsing only** — a thin shim feeding the pipeline. (BFI/BVI moved to `omotion/pipeline/`; this module is slated to dissolve eventually.) |
 | Config | `omotion/config.py` | 291 | VID/PID, baud, packet types, command opcodes, `DEBUG_FLAG_*` bits. Single source of truth. |
@@ -131,6 +132,7 @@ iface.stop()
 | `docs/ScanDatabase-HardwareVerification.md` | DB sink test plan. |
 | `docs/ConsoleTelemetry.md` | PDC (dark correction) + TEC telemetry. |
 | `docs/CameraArrangement.md` | Camera orientation reference. |
+| `docs/ServiceMode.md` | Service Mode self-test: what is checked, the limits and their sources, the report files. |
 | `docs/Releasing.md` | Release process — `next → main` PR enforced before tagging. |
 | `docs/TestPlan.md` | Hardware-in-the-loop test plan + coverage backlog. |
 | `docs/TestSuite.md` | Whole-suite overview — all tests grouped by SDK layer, sw/hw split, per-layer coverage. |
