@@ -8,6 +8,7 @@ the package - rather than the repo's ``scripts/`` directory - means any
 environment that can import ``omotion`` can run them; no SDK checkout needed.
 
 Current procedures are the WI-00015 calibration runners (the filed procedure
-specifications live in ``docs/calibration/``) and the engineering
-``seedless_cmin`` measurement (``docs/SeedlessCmin.md``).
+specifications live in ``docs/calibration/``), the engineering
+``seedless_cmin`` measurement (``docs/SeedlessCmin.md``) and the
+``service_mode`` self-test (``docs/ServiceMode.md``).
 """

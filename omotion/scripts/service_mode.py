@@ -140,8 +140,11 @@ def main(
             "run.error", "Test ran to the end", FAIL, "stopped", "completed",
             f"The test stopped early with an error: {exc}"))
     finally:
+        # Whatever happened, the laser must not be left firing. Not sent to
+        # a console that is not there: it would only log an error.
         try:
-            iface.console.stop_trigger()
+            if iface.is_device_connected()[0]:
+                iface.console.stop_trigger()
         except Exception:
             pass
         try:
