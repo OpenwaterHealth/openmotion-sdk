@@ -168,7 +168,7 @@ class FakeSensor:
         self.health = {"version": 1, "mux": True, "imu": True,
                        "cameras": [True] * 8, "fpgas": [True] * 8,
                        "cameras_expected": 0xFF, "all_present": True}
-        self.accel = [0, 0, 16384]
+        self.accel = [-64, 28, 2173]     # a bench module at rest
         self.fan_on = False
         self.power = [False] * 8
         self.status = {i: 0x00 for i in range(8)}
@@ -476,7 +476,7 @@ def test_healthy_unit_measurements_are_reported():
     assert check(report, "console.supplies.vta_i").measured == "2.00 A"
     assert check(report, "console.fpga_version.ta").measured == "1.2.3 (ID 0x44)"
     assert check(report, "console.hours").measured == "10.0 hours"
-    assert check(report, "left.imu.gravity").measured == "1.00 g"
+    assert check(report, "left.imu.gravity").measured == "1.06 g"
 
 
 def test_limits_left_unset_record_without_judging():
@@ -667,12 +667,48 @@ def test_laser_settings_not_verified_never_fires():
     unit = FakeUnit()
     unit.laser_ok = False
     unit.console.laser_limits_error = "EE_PULSE_WIDTH_UL read back 0"
-    report, _runner, _lines = run_unit(unit)
-    assert unit.scan_workflow.requests == []
+    report, _runner, lines = run_unit(unit)
     row = check(report, "laser.settings")
     assert row.status == FAIL and "EE_PULSE_WIDTH_UL" in row.note
     assert check(report, "laser.scan").status == SKIP
-    assert check(report, "left.frames.all").status == SKIP
+    # The cameras are still scanned, with the laser off.
+    (request,) = unit.scan_workflow.requests
+    assert request.disable_laser is True
+    assert not any("laser is ON" in line for line in lines)
+    assert check(report, "left.scan").status == PASS
+    assert check(report, "left.camera1.frames").status == PASS
+    assert check(report, "right.camera8.missing").status == PASS
+    assert check(report, "left.light").status == SKIP
+    assert not [c for _s, c in report.checks() if c.key.endswith(".camera1.light")]
+    assert report.verdict == FAIL
+
+
+def test_scan_with_the_laser_off_still_finds_a_camera_that_drops_frames():
+    unit = FakeUnit()
+    unit.laser_ok = False
+    unit.scan_workflow.drop = {("right", 2, f) for f in range(50, 90)}
+    report, _runner, _lines = run_unit(unit)
+    assert check(report, "right.camera3.frames").status == FAIL
+    assert check(report, "right.camera1.frames").status == PASS
+
+
+def test_missing_safety_record_is_named_as_a_factory_step():
+    from omotion.fpga_attest import (ATTEST_FAIL, ST_NOT_CHECKED, ST_UFM_BLANK,
+                                     FpgaAttestDevice, FpgaAttestReport)
+
+    def device(index, status):
+        return FpgaAttestDevice(index, status, 0, 0, 0, 0, 0, b"", b"")
+    unit = FakeUnit()
+    unit.console.attest = FpgaAttestReport(
+        1, ATTEST_FAIL, 100, True, 1, 0,
+        (device(0, ST_NOT_CHECKED), device(1, ST_NOT_CHECKED),
+         device(2, ST_UFM_BLANK), device(3, ST_UFM_BLANK)))
+    report, _runner, _lines = run_unit(unit)
+    row = check(report, "console.attestation")
+    assert row.status == FAIL
+    assert "no safety record" in row.measured
+    assert "Safety Calibration" in row.note and "replac" in row.note
+    assert "Reprogram" not in row.note
 
 
 def test_scan_refused_by_the_console():
@@ -685,11 +721,15 @@ def test_scan_refused_by_the_console():
     assert unit.console.trigger_stops >= 1
 
 
-def test_no_laser_option_leaves_the_scan_untested():
+def test_no_laser_option_scans_the_cameras_with_the_laser_off():
     unit = FakeUnit()
     report, _runner, _lines = run_unit(unit, laser=False)
-    assert unit.scan_workflow.requests == [] and unit.laser_applied == 0
-    assert check(report, "scan.all.all").status == SKIP
+    assert unit.laser_applied == 0
+    (request,) = unit.scan_workflow.requests
+    assert request.disable_laser is True
+    assert check(report, "laser.all").status == SKIP
+    assert check(report, "left.camera1.frames").status == PASS
+    assert check(report, "left.light").status == SKIP
     assert report.verdict == FAIL
     assert all(not c.key.endswith(".after") for _s, c in report.checks())
 
@@ -885,8 +925,8 @@ def test_script_sensor_selection_and_no_laser(script, tmp_path):
     code, lines = run_script(script, tmp_path, "--sensors", "right",
                              "--no-laser", prepare=prepare)
     (unit,) = script.units
-    assert unit.scan_workflow.requests == []
-    assert code == 1                                # the scan was not tested
+    assert [r.disable_laser for r in unit.scan_workflow.requests] == [True]
+    assert code == 1                                # the laser was not tested
     data = json.loads(next(tmp_path.glob("*/*.json")).read_text(encoding="utf-8"))
     assert data["run"]["laser_tested"] is False
     assert [u["part"] for u in data["units"]] == ["Console", "Right sensor module"]

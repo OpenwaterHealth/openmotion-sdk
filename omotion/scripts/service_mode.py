@@ -30,6 +30,10 @@ LASER SAFETY: the laser fires for about 5 seconds at the unit's normal
 settings. Keep the sensor modules on the phantom. --no-laser skips that part
 (the report then says it was not tested, and the result is FAIL).
 
+When the laser is not fired (--no-laser, or the console keeps it locked),
+the cameras are still scanned with the laser off, so the pictures from every
+camera are checked either way. Only the laser light is then not tested.
+
 Exit code 0 when every check passed, 1 otherwise. See docs/ServiceMode.md.
 """
 
@@ -82,8 +86,9 @@ def _parser() -> argparse.ArgumentParser:
                              "test; a listed module that is not connected "
                              "is a failure (default: both)")
     parser.add_argument("--no-laser", action="store_true",
-                        help="do not fire the laser; the scan checks are "
-                             "reported as not tested")
+                        help="do not fire the laser; the cameras are "
+                             "scanned with the laser off and the laser "
+                             "checks are reported as not tested")
     parser.add_argument("--scan-seconds", type=float,
                         default=ServiceLimits.scan_duration_s,
                         help="length of the laser scan (default %(default)s)")
