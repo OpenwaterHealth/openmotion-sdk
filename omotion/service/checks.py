@@ -314,11 +314,6 @@ class CameraFrames:
             return None
         return (self.light_sum if frame_type == "light" else self.dark_sum) / n
 
-    def mean_all(self) -> Optional[float]:
-        """Mean over every measured frame (for a scan with the laser off)."""
-        n = self.counts.get("light", 0) + self.counts.get("dark", 0)
-        return (self.light_sum + self.dark_sum) / n if n else None
-
     @property
     def missing(self) -> int:
         """Frames skipped between the first and the last frame received."""
@@ -387,7 +382,6 @@ class ScanCapture:
     started: bool = False
     error: str = ""
     duration_s: float = 0.0
-    laser: bool = True                                # False: camera-only scan
     cameras: dict = field(default_factory=dict)       # (side, cam) -> CameraFrames
     pdc_light_ma: list = field(default_factory=list)
     pdc_dark_ma: list = field(default_factory=list)
@@ -418,6 +412,7 @@ class ServiceRunner:
     READY_TIMEOUT_S = 20.0
     CONFIGURE_TIMEOUT_S = 120.0
     ATTEST_TIMEOUT_S = 15.0
+    CAMERA_OFF_SETTLE_S = 0.5
     STEPS = 6
 
     def __init__(self, iface, *, sides=SIDES, limits: Optional[ServiceLimits] = None,
@@ -997,6 +992,13 @@ class ServiceRunner:
             "its image chip must answer.")
 
         def health():
+            # Start from cameras off. A camera's image chip (FPGA) answers
+            # the scan only before it is loaded with its program; one left
+            # powered and set up by an earlier session would read as absent.
+            # The scan powers each camera itself, one at a time.
+            with contextlib.suppress(Exception):
+                sensor.disable_camera_power(0xFF)
+                self._sleep(self.CAMERA_OFF_SETTLE_S)
             snapshot = sensor.get_i2c_health(rescan=True)
             if snapshot is None:
                 section.add(Check(f"{side}.chips.scan", "Chip scan", FAIL,
@@ -1211,71 +1213,68 @@ class ServiceRunner:
 
     def _scan_checks(self) -> None:
         masks = {s: self._cameras_ready.get(s, 0) for s in SIDES}
+        if not self._laser:
+            # There is no scan without the laser: the cameras take their
+            # frame timing from the console's trigger, and starting the
+            # trigger fires the laser.
+            self._skip_section("scan.all", "Scan with the laser", PART_SYSTEM,
+                               "The laser part of the test was switched off "
+                               "for this run.")
+            return
         if not self._console_ok:
-            self._skip_section("scan.all", "Scan", PART_SYSTEM,
+            self._skip_section("scan.all", "Scan with the laser", PART_SYSTEM,
                                "The console is not connected.")
             return
         if not any(masks.values()):
-            self._skip_section("scan.all", "Scan", PART_SYSTEM,
+            self._skip_section("scan.all", "Scan with the laser", PART_SYSTEM,
                                "No camera is ready.")
             return
 
-        # The laser part. When the laser cannot be used, the cameras are
-        # still scanned with the laser off (no trigger is started), so a
-        # locked-out laser does not hide a camera or cable fault.
-        laser_off_reason = ""
-        if not self._laser:
-            laser_off_reason = ("The laser part of the test was switched off "
-                                "for this run.")
-            self._skip_section("laser", "Laser output", PART_CONSOLE,
-                               laser_off_reason)
-        else:
-            laser = self._section(
-                "laser", "Laser output", PART_CONSOLE,
-                "The laser is switched on for a short scan. The console counts "
-                "its own trigger pulses and measures the laser light with a "
-                "built-in photodiode.")
+        laser = self._section(
+            "laser", "Laser output", PART_CONSOLE,
+            "The laser is switched on for a short scan. The console counts "
+            "its own trigger pulses and measures the laser light with a "
+            "built-in photodiode.")
 
-            def arm():
-                ok = bool(self.iface.apply_laser_power())
-                reason = getattr(self.iface.console, "laser_limits_error", None)
-                laser.add(flag_check(
-                    "laser.settings", "Laser settings loaded and verified", ok,
-                    good="verified", bad="NOT VERIFIED", expected="verified",
-                    note="The console did not accept the laser settings"
-                         + (f" ({reason})" if reason else "")
-                         + ". The laser was not fired. See the laser "
-                           "electronics checks for the cause."))
-                return ok
-            armed = self._guard(laser, "laser.settings",
-                                "Laser settings loaded and verified", arm)
-            if armed:
-                self._say("*** The laser is ON. Do not move the sensor modules. ***")
-                capture = self._capture(masks, laser=True)
-                self._say("The laser is OFF.")
-                self._laser_results(laser, capture)
-                self._close(laser)
-            else:
-                laser_off_reason = ("The laser could not be switched on "
-                                    "(see Laser output).")
-                laser.add(skipped("laser.scan", "Scan with the laser",
-                                  "The laser settings were not verified."))
-                self._close(laser)
+        def arm():
+            ok = bool(self.iface.apply_laser_power())
+            reason = getattr(self.iface.console, "laser_limits_error", None)
+            laser.add(flag_check(
+                "laser.settings", "Laser settings loaded and verified", ok,
+                good="verified", bad="NOT VERIFIED", expected="verified",
+                note="The console did not accept the laser settings"
+                     + (f" ({reason})" if reason else "")
+                     + ". The laser was not fired. See the laser "
+                       "electronics checks for the cause."))
+            return ok
+        armed = self._guard(laser, "laser.settings",
+                            "Laser settings loaded and verified", arm)
+        if not armed:
+            laser.add(skipped("laser.scan", "Scan with the laser",
+                              "The laser settings were not verified."))
+            self._close(laser)
+            self._frames_not_tested(
+                masks, "The laser could not be switched on (see Laser output), "
+                       "and the cameras only take pictures while the console "
+                       "sends its trigger pulses.")
+            return
 
-        if laser_off_reason:
-            self._say("Running a short scan with the laser OFF to check the "
-                      "camera pictures ...")
-            capture = self._capture(masks, laser=False)
+        self._say("*** The laser is ON. Do not move the sensor modules. ***")
+        capture = self._capture(masks)
+        self._say("The laser is OFF.")
+        self._laser_results(laser, capture)
+        self._close(laser)
         for side in self.sides:
-            self._frame_results(side, masks.get(side, 0), capture,
-                                laser_off_reason)
+            self._frame_results(side, masks.get(side, 0), capture)
 
-    def _capture(self, masks: dict, *, laser: bool) -> ScanCapture:
-        """One scan. ``laser=False`` runs the cameras on their own frame
-        timing: the console trigger, and so the laser, is never started."""
+    def _frames_not_tested(self, masks: dict, reason: str) -> None:
+        for side in self.sides:
+            self._skip_section(f"{side}.frames", "Camera pictures during the scan",
+                               PART_SENSOR[side], reason)
+
+    def _capture(self, masks: dict) -> ScanCapture:
         from omotion.ScanWorkflow import ScanRequest
-        capture = ScanCapture(duration_s=float(self.limits.scan_duration_s),
-                              laser=laser)
+        capture = ScanCapture(duration_s=float(self.limits.scan_duration_s))
         sink = FrameStatsSink()
         console = self.iface.console
         poller = getattr(console, "telemetry", None)
@@ -1284,8 +1283,6 @@ class ServiceRunner:
             (capture.pdc_dark_ma if sample.dark_slot
              else capture.pdc_light_ma).append(float(sample.pdc_mA))
 
-        if not laser:
-            poller = None
         if poller is not None:
             poller.add_pdc_listener(on_pdc)
         try:
@@ -1294,7 +1291,7 @@ class ServiceRunner:
                 duration_sec=capture.duration_s,
                 left_camera_mask=masks.get("left", 0),
                 right_camera_mask=masks.get("right", 0),
-                disable_laser=not laser,
+                disable_laser=False,
                 sinks=[sink],
                 skip_default_storage=True,
                 raw_save_max_duration_s=None,
@@ -1312,12 +1309,11 @@ class ServiceRunner:
                 capture.error = "the scan did not finish in time"
             elif workflow.last_scan_error:
                 capture.error = f"the scan failed: {workflow.last_scan_error}"
-            if laser:
-                self._sleep(0.3)    # the console's deferred final pulse
-                with contextlib.suppress(Exception):
-                    capture.fsync_pulses = int(console.get_fsync_pulsecount())
-                with contextlib.suppress(Exception):
-                    capture.lsync_pulses = int(console.get_lsync_pulsecount())
+            self._sleep(0.3)        # the console's deferred final pulse
+            with contextlib.suppress(Exception):
+                capture.fsync_pulses = int(console.get_fsync_pulsecount())
+            with contextlib.suppress(Exception):
+                capture.lsync_pulses = int(console.get_lsync_pulsecount())
         except Exception as exc:  # noqa: BLE001
             capture.error = f"the scan stopped with an error: {exc}"
         finally:
@@ -1373,28 +1369,17 @@ class ServiceRunner:
             "laser.photodiode_dark", "Photodiode reading with the laser off",
             "no reading" if dark is None else f"{dark:.1f} mA"))
 
-    def _frame_results(self, side: str, mask: int, capture: ScanCapture,
-                       laser_off_reason: str = "") -> None:
+    def _frame_results(self, side: str, mask: int, capture: ScanCapture) -> None:
         part = PART_SENSOR[side]
         limits = self.limits
         if not self._sensor_ok.get(side):
             self._skip_section(f"{side}.frames", "Camera pictures during the scan",
                                part, f"The {part.lower()} is not connected.")
             return
-        with_laser = capture.laser
         section = self._section(
             f"{side}.frames", "Camera pictures during the scan", part,
             "Every camera must deliver its pictures without gaps, and must "
-            "see the laser light (the module must be on the phantom)."
-            if with_laser else
-            "Every camera must deliver its pictures without gaps. This scan "
-            "ran with the laser off, so the laser light was not measured.")
-        if not with_laser:
-            section.add(flag_check(
-                f"{side}.scan", "Scan with the laser off ran to the end",
-                capture.started and not capture.error,
-                good="completed", bad="DID NOT COMPLETE", expected="completed",
-                note=f"The scan could not run: {capture.error or 'unknown reason'}."))
+            "see the laser light (the module must be on the phantom).")
         expected = capture.duration_s * FRAME_RATE_HZ
         low = math.floor(limits.min_frame_fraction * expected)
         for cam in range(CAMERAS):
@@ -1416,12 +1401,6 @@ class ServiceRunner:
                 hi=float(limits.max_missing_frames), unit="pictures", decimals=0,
                 note=f"{label} skipped pictures during the scan. Check the "
                      f"sensor cable. {replace}"))
-            if not with_laser:
-                level = frames.mean_all()
-                section.add(info(
-                    f"{key}.dark_level", f"{label} picture level, laser off",
-                    "no reading" if level is None else f"{level:.1f}"))
-                continue
             light, dark = frames.mean("light"), frames.mean("dark")
             section.add(info(
                 f"{key}.dark_level", f"{label} picture level, laser off",
@@ -1440,9 +1419,6 @@ class ServiceRunner:
                          "the module sits flat on the phantom and that the "
                          "laser fibre is connected. If the other cameras are "
                          "fine, this camera or its optics is faulty."))
-        if not with_laser:
-            section.add(skipped(f"{side}.light", "Laser light seen by the cameras",
-                                laser_off_reason or "The laser was not fired."))
         self._close(section)
 
     # ── step 6: after the scan ──────────────────────────────────────────

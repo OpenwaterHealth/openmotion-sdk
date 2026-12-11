@@ -27,15 +27,16 @@ self-test)**: pick it, press Start, wait about two minutes.
 | Console power | the 16 supply monitor channels: 8 rail voltages and the main input voltage against limits, 7 currents recorded; the one readable power-good input (seed supply) |
 | Console thermal | three board temperatures; fans driven at 100 % and each tachometer read (fan 1, 2, 3 = connectors J18, J10, J6); TEC status, laser temperature, target, cooler current and voltage |
 | Laser electronics | FPGA attestation, trigger interlocks, EE / OPT safety status before and after firing |
-| Each sensor module | USB link, ping, firmware, serial, processor ID, how the last session ended; I2C health scan (bus switch, IMU, 8 cameras, 8 camera FPGAs); accelerometer at rest reads 1 g; module temperature; fan output |
+| Each sensor module | USB link, ping, firmware, serial, processor ID, how the last session ended; I2C health scan from cameras off (bus switch, IMU, 8 cameras, 8 camera FPGAs); accelerometer at rest reads 1 g; module temperature; fan output |
 | Each camera | power, setup (FPGA programmed and registers loaded), security UID, AVDD / DOVDD / DVDD from the on-die monitor, die temperature |
 | Laser scan (5 s) | laser settings loaded and verified (the console's safety checks must pass); scan ran; FSYNC and LSYNC pulse counts; laser photodiode current during laser pulses and during dark slots; per camera: frames received, frames missing, level with the laser off, laser light seen (light frames minus the scan's dark frame) |
 
 When the laser is not fired (`--no-laser`, or the console keeps it locked, for
-example because the unit holds no safety record), the cameras are still
-scanned for 5 s with the laser off. No trigger is started. Frames received and
-frames missing are checked for every camera as usual; the laser output and
-"laser light seen" are NOT TESTED.
+example because the unit holds no safety record), there is no scan at all. The
+cameras take their frame timing from the console's trigger, and starting the
+trigger fires the laser. (`ScanRequest.disable_laser` only changes the frame
+sync source; the scan still starts the console trigger with the laser
+enabled.) The scan checks, camera pictures included, are then NOT TESTED.
 
 ## Results
 
@@ -77,7 +78,7 @@ does leave the cameras powered and configured and the console fans at 100 %
 | Option | Effect |
 |---|---|
 | `--sensors both\|left\|right\|none` | which sensor modules belong to the unit under test (default both). A listed module that is not connected is a failure. |
-| `--no-laser` | do not fire the laser. The cameras are scanned with the laser off; the laser checks are NOT TESTED, so the result is FAIL. |
+| `--no-laser` | do not fire the laser. The scan checks are NOT TESTED, so the result is FAIL. |
 | `--scan-seconds N` | length of the laser scan, 2 to 60 (default 5) |
 | `--operator NAME` | name in the report (default: the logged-in user) |
 

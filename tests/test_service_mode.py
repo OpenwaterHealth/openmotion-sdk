@@ -194,7 +194,19 @@ class FakeSensor:
         return None
 
     def get_i2c_health(self, rescan=False):
-        return self.health
+        # As on the bench: a camera's image chip that is already powered and
+        # loaded with its program does not answer the scan.
+        health = dict(self.health)
+        health["fpgas"] = [present and not self.power[i]
+                           for i, present in enumerate(self.health["fpgas"])]
+        return health
+
+    def disable_camera_power(self, mask):
+        for i in range(8):
+            if mask & (1 << i):
+                self.power[i] = False
+                self.status[i] = 0x00
+        return True
 
     def imu_get_accelerometer(self):
         return list(self.accel)
@@ -623,6 +635,15 @@ def test_safety_fault_latched_by_the_scan():
     assert check(report, "console.safety_ee.after").status == PASS
 
 
+def test_cameras_left_on_by_an_earlier_session_still_pass_the_chip_scan():
+    unit = FakeUnit()
+    unit.right.power = [True] * 8
+    unit.right.status = {i: 0x07 for i in range(8)}
+    report, _runner, _lines = run_unit(unit)
+    assert check(report, "right.chips.camera1_fpga").status == PASS
+    assert report.verdict == PASS
+
+
 def test_camera_chip_missing_and_camera_not_ready():
     unit = FakeUnit()
     unit.left.health["cameras"][2] = False
@@ -685,28 +706,15 @@ def test_laser_settings_not_verified_never_fires():
     unit.laser_ok = False
     unit.console.laser_limits_error = "EE_PULSE_WIDTH_UL read back 0"
     report, _runner, lines = run_unit(unit)
+    # No scan of any kind: starting the trigger is what fires the laser.
+    assert unit.scan_workflow.requests == []
+    assert not any("laser is ON" in line for line in lines)
     row = check(report, "laser.settings")
     assert row.status == FAIL and "EE_PULSE_WIDTH_UL" in row.note
     assert check(report, "laser.scan").status == SKIP
-    # The cameras are still scanned, with the laser off.
-    (request,) = unit.scan_workflow.requests
-    assert request.disable_laser is True
-    assert not any("laser is ON" in line for line in lines)
-    assert check(report, "left.scan").status == PASS
-    assert check(report, "left.camera1.frames").status == PASS
-    assert check(report, "right.camera8.missing").status == PASS
-    assert check(report, "left.light").status == SKIP
-    assert not [c for _s, c in report.checks() if c.key.endswith(".camera1.light")]
-    assert report.verdict == FAIL
-
-
-def test_scan_with_the_laser_off_still_finds_a_camera_that_drops_frames():
-    unit = FakeUnit()
-    unit.laser_ok = False
-    unit.scan_workflow.drop = {("right", 2, f) for f in range(50, 90)}
-    report, _runner, _lines = run_unit(unit)
-    assert check(report, "right.camera3.frames").status == FAIL
-    assert check(report, "right.camera1.frames").status == PASS
+    frames = check(report, "left.frames.all")
+    assert frames.status == SKIP and "trigger" in frames.note
+    assert not [c for _s, c in report.checks() if "Replace camera" in c.note]
 
 
 def test_missing_safety_record_is_named_as_a_factory_step():
@@ -738,15 +746,11 @@ def test_scan_refused_by_the_console():
     assert unit.console.trigger_stops >= 1
 
 
-def test_no_laser_option_scans_the_cameras_with_the_laser_off():
+def test_no_laser_option_leaves_the_scan_untested():
     unit = FakeUnit()
     report, _runner, _lines = run_unit(unit, laser=False)
-    assert unit.laser_applied == 0
-    (request,) = unit.scan_workflow.requests
-    assert request.disable_laser is True
-    assert check(report, "laser.all").status == SKIP
-    assert check(report, "left.camera1.frames").status == PASS
-    assert check(report, "left.light").status == SKIP
+    assert unit.scan_workflow.requests == [] and unit.laser_applied == 0
+    assert check(report, "scan.all.all").status == SKIP
     assert report.verdict == FAIL
     assert all(not c.key.endswith(".after") for _s, c in report.checks())
 
@@ -943,8 +947,8 @@ def test_script_sensor_selection_and_no_laser(script, tmp_path):
     code, lines = run_script(script, tmp_path, "--sensors", "right",
                              "--no-laser", prepare=prepare)
     (unit,) = script.units
-    assert [r.disable_laser for r in unit.scan_workflow.requests] == [True]
-    assert code == 1                                # the laser was not tested
+    assert unit.scan_workflow.requests == []
+    assert code == 1                                # the scan was not tested
     data = json.loads(next(tmp_path.glob("*/*.json")).read_text(encoding="utf-8"))
     assert data["run"]["laser_tested"] is False
     assert [u["part"] for u in data["units"]] == ["Console", "Right sensor module"]
